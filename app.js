@@ -121,19 +121,14 @@ function toast(msg){clearTimeout(toastTimeout);$('toast').textContent=msg;$('toa
 function setAlert(msg){$('alert').hidden=!msg;$('alert').textContent=msg||''}
 function validBase(data){return data&&/^\d{4}-\d{2}-\d{2}$/.test(data.date)&&data.raw&&['per','real','tp','curve','cnn','mm','us10y'].every(k=>Number.isFinite(data.raw[k]?.value))&&Array.isArray(data.items)&&typeof data.headline==='string'}
 async function fetchText(url,opts={}){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500),...opts});if(!r.ok)throw Error('HTTP '+r.status);return r.text()}
-function parseCSV(txt){
- const rows=txt.trim().split(/\r?\n/).slice(1).map(x=>x.trim().split(',')).filter(x=>/^\d{4}-\d\d-\d\d$/.test(x[0])&&x[1]!=='.'&&x[1]!==''&&Number.isFinite(Number(x[1]))).map(x=>({date:x[0],value:Number(x[1])}));if(!rows.length)throw Error('데이터 없음');return rows.sort((a,b)=>a.date.localeCompare(b.date));
-}
-async function fred(id){return parseCSV(await fetchText('https://fred.stlouisfed.org/graph/fredgraph.csv?id='+id+'&cosd='+new Date(Date.now()-45*864e5).toISOString().slice(0,10)))}
 function replaceExtra(id,v){if(!extra[id]?.date||v.date>=extra[id].date){extra[id]={...v,origin:'자동 갱신'};return true}return false}
 async function refreshNetwork(full){
  if(syncing)return;syncing=true;$('refresh').disabled=true;$('syncStatus').textContent='데이터 확인 중';$('syncStatus').classList.remove('ok');
  const failed=[],ok=[];
  const jobs=[(async()=>{try{const d=JSON.parse(await fetchText('https://sihuny227-rgb.github.io/daily-indicators/data.json?t='+Date.now()));if(!validBase(d))throw Error('형식 오류');if(!base||d.date>=base.date){base=d;save(KEY+'base',d)}ok.push('기존 브리핑')}catch{failed.push('기존 브리핑')}})()];
- if(full){
-  jobs.push(...[['hy','BAMLH0A0HYM2'],['vix','VIXCLS']].map(([key,id])=>(async()=>{try{const rows=await fred(id),r=rows.at(-1),p=rows.at(-2);replaceExtra(key,{...r,note:p?'직전 '+p.value+' ('+p.date+')':'FRED 공개 CSV'});ok.push(key==='hy'?'하이일드 OAS':'VIX')}catch{failed.push(key==='hy'?'하이일드 OAS':'VIX')}})()));
-  jobs.push((async()=>{try{const [a,b,c]=await Promise.all([fred('WALCL'),fred('WDTGAL'),fred('RRPONTSYD')]);const pick=[...a].reverse().find(x=>b.some(y=>x.date===y.date)&&c.some(y=>x.date===y.date));if(!pick)throw Error('동일 관측일 없음');const t=b.find(x=>x.date===pick.date),r=c.find(x=>x.date===pick.date);replaceExtra('liq',{date:pick.date,value:(pick.value-t.value-r.value*1000)/1e6,note:'동일 수요일의 FRED 공개 CSV'});ok.push('순유동성')}catch{failed.push('순유동성')}})());
- }
+ jobs.push((async()=>{const names={hy:'하이일드 OAS',liq:'순유동성',vix:'VIX'};let d={};try{d=JSON.parse(await fetchText('extra.json?t='+Date.now()))||{}}catch{}
+  for(const [k,name] of Object.entries(names)){const v=d[k];if(Number.isFinite(v?.value)&&/^\d{4}-\d{2}-\d{2}$/.test(v.date)){replaceExtra(k,{value:v.value,date:v.date,note:String(v.note??'')});ok.push(name)}else failed.push(name)}
+ })());
  await Promise.allSettled(jobs);save(KEY+'extra',extra);render();
  if(failed.length){$('syncStatus').textContent=ok.length?'일부 갱신 완료':'스냅샷 표시 중';setAlert(failed.join(', ')+' 조회 실패 — 마지막 확인값을 유지했습니다. 각 지표의 관측일을 확인하세요.');if(full)toast(ok.length?'일부 데이터가 갱신되었습니다.':'조회 실패: 마지막 확인값을 유지합니다.')}
  else{$('syncStatus').textContent='원본 데이터 연결 완료';$('syncStatus').classList.add('ok');setAlert('');if(full)toast('연결된 데이터 조회를 완료했습니다.')}

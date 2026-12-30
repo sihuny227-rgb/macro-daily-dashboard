@@ -37,7 +37,7 @@ const extraSeed={
  gscpi:{value:1.079,date:'2026-11',note:'전월 1.242σ (YCharts 재인용 NY Fed)',origin:'초기 확인값'}
 };
 const extra=Object.assign({},extraSeed,read(KEY+'extra',{}));
-let hist={};
+let hist={},refs=read(KEY+'refs',{}),loaded=false,assessment=null;
 let manual=read(KEY+'manual',{}),base=null,filter='전체',period='일간',metrics=[],syncing=false,toastTimeout;
 const checkData=[
  {id:'dons',name:'DONS 뉴스',cat:'뉴스·매크로',freq:'일간',url:'https://donsnews.com/#news',src:'월가 뉴스 요약 · 로그인 필요'},
@@ -57,24 +57,26 @@ function fmt(m){if(!Number.isFinite(m.value))return '—';const x=m.value;if(m.i
 function buildMetrics(){if(!base)return;const raw=base.raw;
  metrics=defs.map(d=>{
   let v={};
-  if(d.raw){v={...raw[d.raw],origin:'기존 사이트 JSON'};const i=base.items?.[d.item];if(i&&typeof i.score==='number'){v.score=i.score;v.note=i.note}}
+  if(d.raw){v={...raw[d.raw],origin:'기존 사이트 JSON'};const i=base.items?.[d.item];if(i?.note)v.note=i.note}
   else if(d.id==='spread'){const p=raw.per,u=raw.us10y;v={value:Number.isFinite(p?.value)&&p.value>0&&Number.isFinite(u?.value)?100/p.value-u.value:undefined,date:p?.date&&u?.date?[p.date,u.date].sort()[0]:undefined,note:'PER '+dateLabel(p?.date)+' / 국채 '+dateLabel(u?.date),origin:'역산'}}
   else{v=extra[d.id]||{};if(manual[d.id]&&(!v.date||manual[d.id].date.slice(0,7)>=v.date.slice(0,7)&& (v.date.length===7||manual[d.id].date>=v.date)))v={...manual[d.id],origin:'수동 입력'};}
   return {...d,...v};});
+ assessment=MODEL.assess({metrics:Object.fromEntries(metrics.map(m=>[m.id,m])),hist,refs,today:KST()});
+ if(loaded)for(const i of assessment.items)if(i.id===i.src)find(i.id).score=i.score;
 }
 const find=id=>metrics.find(m=>m.id===id)||{};
 function stale(m){if(!m.date)return '';const ds=m.date.length===7?m.date+'-01':m.date;const now=new Date(KST()+'T00:00:00Z'),d=new Date(ds+'T00:00:00Z');if(!Number.isFinite(+d))return '';if(m.freq==='월간'){const [y,mo]=m.date.split('-').map(Number),[ny,nm]=KST().split('-').map(Number);return (ny-y)*12+nm-mo>2?'오래된 관측값':''}const age=(now-d)/864e5;return age>(m.freq==='주간'?12:4)?age.toFixed(0)+'일 전':''}
 function render(){
  if(!base)return;buildMetrics();
- $('reportDate').textContent='브리핑 기준 '+dateLabel(base.date);
- const s=Number(base.score)||0,v=base.verdict||'중립';
- $('score').textContent=sign(s,0);$('verdict').textContent=v;$('verdict').className='verdict '+(s>=2?'good':s<=-2?'bad':'neutral');
- $('gaugeMarker').style.left=(Math.max(0,Math.min(100,(s+6)/12*100)))+'%';
- $('headline').textContent=base.headline||'시황 브리핑 없음';$('briefBody').textContent='';
- const body=(Array.isArray(base.body)?base.body:[]).map(x=>'<p>'+esc(x)+'</p>');
- $('briefBody').innerHTML=body.slice(0,1).join('');
- $('fullBody').innerHTML=body.slice(1).join('')||'<p>추가 해설이 없습니다.</p>';
- $('watchList').innerHTML=(Array.isArray(base.watch)?base.watch:[]).map((x,i)=>'<div class="watch-item"><div class="watch-num">'+(i+1)+'</div><div>'+esc(x)+'</div></div>').join('')||'<p>다음 관찰 포인트를 원문에서 확인하세요.</p>';
+  const A=assessment,ready=loaded&&A.score!==null,s=ready?A.score:0;
+ $('reportDate').textContent='판정 기준 '+(A.items.length?dateLabel(A.items.map(i=>fullDay(i.date)).sort().at(-1)):'미확인');
+ $('score').textContent=ready?sign(s,0):'—';$('verdict').textContent=loaded?A.verdict:'계산 중';$('verdict').className='verdict '+(s>=33?'good':s<=-33?'bad':'neutral');
+ $('gaugeMarker').style.left=((s+100)/2)+'%';$('modelTag').textContent=loaded?A.items.length+'개 항목 · 5개 분야':'5개 분야 모델';
+ $('headline').textContent=loaded?A.headline:'판정에 쓸 자료를 불러오는 중입니다.';
+ $('briefBody').innerHTML=!loaded?'':'<ul class="group-list">'+A.groups.map(g=>{const st=g.tone===null?{text:'자료 없음',cl:'watch'}:scoreState(g.tone);return '<li><span class="group-name">'+esc(g.name)+'</span><span class="group-track" aria-hidden="true">'+(g.avg===null?'':'<i style="left:'+((g.avg+1)*50)+'%"></i>')+'</span><span class="group-val">'+(g.avg===null?'—':esc(sign(g.avg*100,0)))+'</span><span class="status '+st.cl+'">'+st.text+'</span></li>'}).join('')+'</ul>';
+ $('calcBody').innerHTML=!loaded?'':A.groups.filter(g=>g.items.length).map(g=>'<h4>'+esc(g.name)+'</h4><ul class="calc-list">'+g.items.map(i=>{const st=scoreState(i.score);return '<li><span>'+esc(i.name)+' <strong>'+esc(i.text)+'</strong><small>우호 '+esc(i.f(i.good))+(i.good<i.bad?' 이하':' 이상')+' · 부담 '+esc(i.f(i.bad))+(i.good<i.bad?' 이상':' 이하')+'</small></span><span class="status '+st.cl+'">'+st.text+'</span></li>'}).join('')+'</ul>').join('')+(A.skipped.length?'<p>이번 계산에서 뺀 항목: '+esc(A.skipped.map(x=>x.name+' ('+x.why+')').join(', '))+'</p>':'');
+ $('fullBody').innerHTML='<p><strong>'+esc(base.verdict)+' '+esc(sign(Number(base.score)||0,0))+' / ±6점 ('+esc(dateLabel(base.date))+')</strong> — '+esc(base.headline)+'</p>'+(Array.isArray(base.body)?base.body:[]).map(x=>'<p>'+esc(x)+'</p>').join('');
+ $('watchList').innerHTML=!loaded?'':A.watch.map((w,i)=>'<div class="watch-item"><div class="watch-num">'+(i+1)+'</div><div>'+esc(w.text)+(w.note?'<small>'+esc(w.note)+'</small>':'')+'</div></div>').join('')||'<p>기준에 가까운 지표를 계산할 자료가 부족합니다.</p>';
  $('kpiGrid').innerHTML=['per','real','hy','liq'].map(id=>{const m=find(id),st=statuses(m);return '<article class="card kpi"><div class="kpi-top"><span class="kpi-name">'+esc(m.name)+'</span><span class="status '+st.cl+'">'+st.text+'</span></div><div class="kpi-val">'+esc(fmt(m))+'</div><div class="kpi-foot">'+esc(m.note||m.desc)+'<br>'+esc(dateLabel(m.date))+'</div></article>'}).join('');
  const p=base.raw.per||{};
  $('perCurrent').textContent=Number.isFinite(p.value)?p.value.toFixed(2)+'배':'—';$('perMean').textContent=Number.isFinite(p.mean)?p.mean.toFixed(2)+'배':'—';$('perSd').textContent=Number.isFinite(p.sd)?p.sd.toFixed(2):'—';$('zTag').textContent=Number.isFinite(p.z)?sign(p.z,2)+'σ':'—';
@@ -118,7 +120,7 @@ function renderTable(){
  const list=metrics.filter(m=>(filter==='전체'||m.cat===filter)&&(!q||[m.name,m.cat,m.src,m.desc].some(x=>x.toLowerCase().includes(q))));
  $('indicatorRows').innerHTML=list.map(m=>{const st=statuses(m),old=stale(m);return '<tr><td><div class="metric-name">'+esc(m.name)+'<small>'+esc(m.cat)+' · '+esc(m.freq)+'</small></div></td>'+agoCell(m,12)+agoCell(m,6)+'<td class="num"><span class="metric-val">'+esc(fmt(m))+'</span></td><td>'+spark(m)+'</td><td class="metric-date">'+esc(dateLabel(m.date))+(old?'<span class="stale">'+esc(old)+'</span>':'')+'</td><td class="metric-note">'+esc(m.note||m.desc)+(m.origin==='수동 입력'?'<br><span class="micro">수동 입력</span>':'')+'</td><td><span class="status '+st.cl+'">'+st.text+'</span></td><td><a href="'+esc(m.url)+'" class="icon-external" target="_blank" rel="noopener">'+esc(m.src)+'</a></td></tr>'}).join('')||'<tr><td colspan="9" class="metric-note">검색 결과가 없습니다.</td></tr>';
  const verified=metrics.filter(m=>Number.isFinite(m.value)).length;
- $('tableFoot').textContent='전체 '+metrics.length+'개 · 값 확인 '+verified+'개 · '+(metrics.length-verified)+'개 원문 확인 필요. 종합 점수는 기존 6개 지표만 사용합니다.';
+ $('tableFoot').textContent='전체 '+metrics.length+'개 · 값 확인 '+verified+'개 · '+(metrics.length-verified)+'개 원문 확인 필요. 종합 판정에는 '+(loaded?assessment.items.length:'—')+'개 항목을 씁니다. 하이일드 OAS는 수준과 3개월 변화를 따로 봅니다.';
 }
 function periodKey(freq){
  const day=KST();if(freq==='일간')return day;if(freq==='월간')return day.slice(0,7);
@@ -146,12 +148,13 @@ function replaceExtra(id,v){if(!extra[id]?.date||v.date>=extra[id].date){extra[i
 async function refreshNetwork(full){
  if(syncing)return;syncing=true;$('refresh').disabled=true;$('syncStatus').textContent='데이터 확인 중';$('syncStatus').classList.remove('ok');
  const failed=[],ok=[];
- const jobs=[(async()=>{try{const d=JSON.parse(await fetchText('https://sihuny227-rgb.github.io/daily-indicators/data.json?t='+Date.now()));if(!validBase(d))throw Error('형식 오류');if(!base||d.date>=base.date){base=d;save(KEY+'base',d)}ok.push('기존 브리핑')}catch{failed.push('기존 브리핑')}})()];
+ const jobs=[(async()=>{try{const d=JSON.parse(await fetchText('https://sihuny227-rgb.github.io/daily-indicators/data.json?t='+Date.now()));if(!validBase(d))throw Error('형식 오류');if(!base||d.date>=base.date){base=d;save(KEY+'base',d)}ok.push('기존 브리핑')}catch{failed.push('기존 사이트 지표')}})()];
  jobs.push((async()=>{const names={hy:'하이일드 OAS',liq:'순유동성',vix:'VIX',real2:'2년물 실질금리',gscpi:'공급망 지수',eps:'선행 EPS'};let d={};try{d=JSON.parse(await fetchText('extra.json?t='+Date.now()))||{}}catch{}
+  if(d.refs&&typeof d.refs==='object'){refs=d.refs;save(KEY+'refs',refs)}
   for(const [k,name] of Object.entries(names)){const v=d[k];if(Number.isFinite(v?.value)&&/^\d{4}-\d{2}(-\d{2})?$/.test(v.date)){replaceExtra(k,{value:v.value,date:v.date,note:String(v.note??'')});ok.push(name)}else failed.push(name)}
  })());
  jobs.push((async()=>{try{const h=JSON.parse(await fetchText('history.json?t='+Date.now())),n={};for(const [k,p] of Object.entries(h))if(Array.isArray(p))n[k]=p.filter(x=>Array.isArray(x)&&/^\d{4}-\d{2}-\d{2}$/.test(x[0])&&Number.isFinite(x[1]));hist=n;ok.push('과거 값')}catch{failed.push('과거 값')}})());
- await Promise.allSettled(jobs);save(KEY+'extra',extra);render();
+ await Promise.allSettled(jobs);save(KEY+'extra',extra);loaded=true;render();
  if(failed.length){$('syncStatus').textContent=ok.length?'일부 갱신 완료':'스냅샷 표시 중';setAlert(failed.join(', ')+' 조회 실패 — 마지막 확인값을 유지했습니다. 각 지표의 관측일을 확인하세요.');if(full)toast(ok.length?'일부 데이터가 갱신되었습니다.':'조회 실패: 마지막 확인값을 유지합니다.')}
  else{$('syncStatus').textContent='원본 데이터 연결 완료';$('syncStatus').classList.add('ok');setAlert('');if(full)toast('연결된 데이터 조회를 완료했습니다.')}
  syncing=false;$('refresh').disabled=false;
@@ -176,6 +179,7 @@ const theme=read(KEY+'theme','light');function applyTheme(t){document.documentEl
 applyTheme(theme);$('theme').addEventListener('click',()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 const nav=[...document.querySelectorAll('.nav-link')];nav.forEach(l=>l.addEventListener('click',()=>nav.forEach(x=>x.classList.toggle('active',x===l))));
 function updateDate(){ $('todayDate').textContent=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'long',day:'numeric',weekday:'short'}).format(new Date());}
+$('ruleList').innerHTML=MODEL.SPECS.map(s=>'<li>'+esc(MODEL.GROUPS[s.g]+' · '+s.name)+': '+esc(s.rule)+'</li>').join('');
 updateDate();renderChecks();
 let lastDay=KST();setInterval(()=>{if(lastDay!==KST()){lastDay=KST();updateDate();renderChecks();render()}},60000);
 window.addEventListener('storage',e=>{if(e.key===KEY+'checks'){checked=read(KEY+'checks',{});renderChecks()}});

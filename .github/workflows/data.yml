@@ -1,4 +1,4 @@
-name: FRED 지표 매일 갱신
+name: 지표 매일 갱신
 on:
   schedule:
     - cron: '37 22 * * *' # 매일 07:37 KST
@@ -6,23 +6,23 @@ on:
 permissions:
   contents: write
   pages: write
-concurrency: fred
+concurrency: data
 jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: node tools/fetch-fred.mjs
+      - run: node tools/fetch-data.mjs
       - name: 바뀌었으면 커밋하고 Pages 다시 배포
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add extra.json
+          git add extra.json history.json
           git diff --cached --quiet && { echo "새 값 없음"; exit 0; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "FRED 지표 갱신"
+          git commit -m "지표 갱신"
           git pull --rebase
           git push
           gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"

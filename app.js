@@ -37,6 +37,7 @@ const extraSeed={
  gscpi:{value:1.079,date:'2026-11',note:'전월 1.242σ (YCharts 재인용 NY Fed)',origin:'초기 확인값'}
 };
 const extra=Object.assign({},extraSeed,read(KEY+'extra',{}));
+let hist={};
 let manual=read(KEY+'manual',{}),base=null,filter='전체',period='일간',metrics=[],syncing=false,toastTimeout;
 const checkData=[
  {id:'dons',name:'DONS 뉴스',cat:'뉴스·매크로',freq:'일간',url:'https://donsnews.com/#news',src:'월가 뉴스 요약 · 로그인 필요'},
@@ -89,13 +90,33 @@ function render(){
  }else{$('spreadChart').innerHTML='<p>필요 데이터 없음</p>'}
  renderTable();
 }
+const fullDay=d=>d.length===7?d+'-01':d;
+const shiftMonths=(d,n)=>{const [y,m,dd]=d.split('-').map(Number),last=new Date(Date.UTC(y,m-n,0)).getUTCDate();return new Date(Date.UTC(y,m-1-n,Math.min(dd,last))).toISOString().slice(0,10)};
+// 최근 1년의 점들. 마지막 점은 표의 현재 값과 같게 맞춘다.
+function series(m){if(!m.date||!Number.isFinite(m.value))return [];const end=fullDay(m.date),from=shiftMonths(end,12);
+ const p=(hist[m.id]||[]).filter(x=>x[0]<end);return [...p.filter(x=>Date.parse(from)-Date.parse(x[0])<=10*864e5),[end,m.value]]}
+// n개월 전 값: 목표일 또는 직전 10일 안의 값, 없으면 45일 안에서 가장 가까운 값.
+function agoPoint(m,n){if(!m.date)return null;const t=Date.parse(shiftMonths(fullDay(m.date),n)),p=(hist[m.id]||[]).map(x=>[x[0],x[1],Date.parse(x[0])-t]);
+ const before=p.filter(x=>x[2]<=0&&x[2]>=-10*864e5).at(-1);if(before)return before;
+ return p.filter(x=>Math.abs(x[2])<=45*864e5).sort((a,b)=>Math.abs(a[2])-Math.abs(b[2]))[0]||null}
+const histDate=(m,d)=>m.freq==='월간'?d.slice(0,7).replace('-','.'):dateLabel(d);
+const agoCell=(m,n)=>{const x=agoPoint(m,n);return '<td class="num past">'+(x?esc(fmt({...m,value:x[1]}))+'<small>'+esc(histDate(m,x[0]))+'</small>':'—')+'</td>'};
+const SW=112,SH=32;
+function sparkXY(p){const t=p.map(x=>Date.parse(x[0])),v=p.map(x=>x[1]),t0=t[0],t1=t.at(-1),lo=Math.min(...v),hi=Math.max(...v);return p.map((x,i)=>[4+(t[i]-t0)/(t1-t0||1)*(SW-9),hi===lo?SH/2:SH-5-(v[i]-lo)/(hi-lo)*(SH-10)])}
+function spark(m){const p=series(m);if(p.length<3)return '<span class="metric-date">—</span>';const xy=sparkXY(p),e=xy.at(-1),s=[...p].sort((a,b)=>a[1]-b[1]),f=x=>fmt({...m,value:x[1]})+' ('+histDate(m,x[0])+')';
+ return '<svg class="spark" data-spark="'+esc(m.id)+'" viewBox="0 0 '+SW+' '+SH+'" width="'+SW+'" height="'+SH+'" role="img" aria-label="'+esc(m.name+' 1년 추이. 최저 '+f(s[0])+', 최고 '+f(s.at(-1))+', 현재 '+fmt(m))+'"><polyline points="'+xy.map(q=>q[0].toFixed(1)+','+q[1].toFixed(1)).join(' ')+'"/><circle cx="'+e[0].toFixed(1)+'" cy="'+e[1].toFixed(1)+'" r="3.5"/></svg>'}
+function sparkHover(e){const g=e.target.closest?.('svg[data-spark]'),tip=$('sparkTip');document.querySelectorAll('.spark circle.at').forEach(c=>c.remove());if(!g){tip.hidden=true;return}
+ const m=find(g.dataset.spark),p=series(m),xy=sparkXY(p),b=g.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*SW;let k=0;xy.forEach((q,i)=>{if(Math.abs(q[0]-x)<Math.abs(xy[k][0]-x))k=i});
+ const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('class','at');c.setAttribute('r','3.5');c.setAttribute('cx',xy[k][0]);c.setAttribute('cy',xy[k][1]);g.append(c);
+ tip.innerHTML='<strong>'+esc(fmt({...m,value:p[k][1]}))+'</strong> '+esc(histDate(m,p[k][0]));tip.hidden=false;
+ tip.style.left=Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,b.left+xy[k][0]/SW*b.width-tip.offsetWidth/2))+'px';tip.style.top=(b.top-tip.offsetHeight-6)+'px'}
 const cats=['전체','금리·정책','밸류에이션','신용·유동성','투자 심리','실물 경기'];
 function makeChips(el,choices,onClick,selected){el.innerHTML=choices.map(x=>'<button class="chip'+(x===selected?' active':'')+'" type="button" aria-pressed="'+(x===selected)+'" data-choice="'+esc(x)+'">'+esc(x)+'</button>').join('');el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>onClick(b.dataset.choice)))}
 function renderTable(){
  makeChips($('filterChips'),cats,x=>{filter=x;renderTable()},filter);
  const q=$('search').value.toLowerCase().trim();
  const list=metrics.filter(m=>(filter==='전체'||m.cat===filter)&&(!q||[m.name,m.cat,m.src,m.desc].some(x=>x.toLowerCase().includes(q))));
- $('indicatorRows').innerHTML=list.map(m=>{const st=statuses(m),old=stale(m);return '<tr><td><div class="metric-name">'+esc(m.name)+'<small>'+esc(m.cat)+' · '+esc(m.freq)+'</small></div></td><td><span class="metric-val">'+esc(fmt(m))+'</span></td><td class="metric-date">'+esc(dateLabel(m.date))+(old?'<span class="stale">'+esc(old)+'</span>':'')+'</td><td class="metric-note">'+esc(m.note||m.desc)+(m.origin==='수동 입력'?'<br><span class="micro">수동 입력</span>':'')+'</td><td><span class="status '+st.cl+'">'+st.text+'</span></td><td><a href="'+esc(m.url)+'" class="icon-external" target="_blank" rel="noopener">'+esc(m.src)+'</a></td></tr>'}).join('')||'<tr><td colspan="6" class="metric-note">검색 결과가 없습니다.</td></tr>';
+ $('indicatorRows').innerHTML=list.map(m=>{const st=statuses(m),old=stale(m);return '<tr><td><div class="metric-name">'+esc(m.name)+'<small>'+esc(m.cat)+' · '+esc(m.freq)+'</small></div></td>'+agoCell(m,12)+agoCell(m,6)+'<td class="num"><span class="metric-val">'+esc(fmt(m))+'</span></td><td>'+spark(m)+'</td><td class="metric-date">'+esc(dateLabel(m.date))+(old?'<span class="stale">'+esc(old)+'</span>':'')+'</td><td class="metric-note">'+esc(m.note||m.desc)+(m.origin==='수동 입력'?'<br><span class="micro">수동 입력</span>':'')+'</td><td><span class="status '+st.cl+'">'+st.text+'</span></td><td><a href="'+esc(m.url)+'" class="icon-external" target="_blank" rel="noopener">'+esc(m.src)+'</a></td></tr>'}).join('')||'<tr><td colspan="9" class="metric-note">검색 결과가 없습니다.</td></tr>';
  const verified=metrics.filter(m=>Number.isFinite(m.value)).length;
  $('tableFoot').textContent='전체 '+metrics.length+'개 · 값 확인 '+verified+'개 · '+(metrics.length-verified)+'개 원문 확인 필요. 종합 점수는 기존 6개 지표만 사용합니다.';
 }
@@ -126,9 +147,10 @@ async function refreshNetwork(full){
  if(syncing)return;syncing=true;$('refresh').disabled=true;$('syncStatus').textContent='데이터 확인 중';$('syncStatus').classList.remove('ok');
  const failed=[],ok=[];
  const jobs=[(async()=>{try{const d=JSON.parse(await fetchText('https://sihuny227-rgb.github.io/daily-indicators/data.json?t='+Date.now()));if(!validBase(d))throw Error('형식 오류');if(!base||d.date>=base.date){base=d;save(KEY+'base',d)}ok.push('기존 브리핑')}catch{failed.push('기존 브리핑')}})()];
- jobs.push((async()=>{const names={hy:'하이일드 OAS',liq:'순유동성',vix:'VIX'};let d={};try{d=JSON.parse(await fetchText('extra.json?t='+Date.now()))||{}}catch{}
-  for(const [k,name] of Object.entries(names)){const v=d[k];if(Number.isFinite(v?.value)&&/^\d{4}-\d{2}-\d{2}$/.test(v.date)){replaceExtra(k,{value:v.value,date:v.date,note:String(v.note??'')});ok.push(name)}else failed.push(name)}
+ jobs.push((async()=>{const names={hy:'하이일드 OAS',liq:'순유동성',vix:'VIX',real2:'2년물 실질금리',gscpi:'공급망 지수',eps:'선행 EPS'};let d={};try{d=JSON.parse(await fetchText('extra.json?t='+Date.now()))||{}}catch{}
+  for(const [k,name] of Object.entries(names)){const v=d[k];if(Number.isFinite(v?.value)&&/^\d{4}-\d{2}(-\d{2})?$/.test(v.date)){replaceExtra(k,{value:v.value,date:v.date,note:String(v.note??'')});ok.push(name)}else failed.push(name)}
  })());
+ jobs.push((async()=>{try{const h=JSON.parse(await fetchText('history.json?t='+Date.now())),n={};for(const [k,p] of Object.entries(h))if(Array.isArray(p))n[k]=p.filter(x=>Array.isArray(x)&&/^\d{4}-\d{2}-\d{2}$/.test(x[0])&&Number.isFinite(x[1]));hist=n;ok.push('과거 값')}catch{failed.push('과거 값')}})());
  await Promise.allSettled(jobs);save(KEY+'extra',extra);render();
  if(failed.length){$('syncStatus').textContent=ok.length?'일부 갱신 완료':'스냅샷 표시 중';setAlert(failed.join(', ')+' 조회 실패 — 마지막 확인값을 유지했습니다. 각 지표의 관측일을 확인하세요.');if(full)toast(ok.length?'일부 데이터가 갱신되었습니다.':'조회 실패: 마지막 확인값을 유지합니다.')}
  else{$('syncStatus').textContent='원본 데이터 연결 완료';$('syncStatus').classList.add('ok');setAlert('');if(full)toast('연결된 데이터 조회를 완료했습니다.')}
@@ -148,7 +170,8 @@ $('editForm').addEventListener('submit',e=>{e.preventDefault();const id=$('editM
  manual[id]={value:v,date:d.freq==='월간'?date.slice(0,7):date,note:$('editNote').value.trim()||'원문 확인 후 수동 입력'};save(KEY+'manual',manual);render();$('editDialog').close();toast('수동 확인값을 저장했습니다.')});
 $('clearValue').addEventListener('click',()=>{delete manual[$('editMetric').value];save(KEY+'manual',manual);render();fillEditor();toast('수동값을 지웠습니다.')});
 $('resetChecks').addEventListener('click',()=>{for(const p of period==='전체'?['일간','주간','월간']:[period])checked[p]={period:periodKey(p),ids:[]};save(KEY+'checks',checked);renderChecks();toast('선택한 주기의 체크를 초기화했습니다.')});
-$('search').addEventListener('input',renderTable);$('refresh').addEventListener('click',()=>refreshNetwork(true));
+$('search').addEventListener('input',renderTable);
+$('indicatorRows').addEventListener('pointermove',sparkHover);$('indicatorRows').addEventListener('pointerdown',sparkHover);$('indicatorRows').addEventListener('pointerleave',sparkHover);addEventListener('scroll',()=>{$('sparkTip').hidden=true},{passive:true,capture:true});$('refresh').addEventListener('click',()=>refreshNetwork(true));
 const theme=read(KEY+'theme','light');function applyTheme(t){document.documentElement.dataset.theme=t;save(KEY+'theme',t);$('theme').querySelector('span').textContent=t==='dark'?'라이트 모드':'다크 모드';$('theme').setAttribute('aria-label',t==='dark'?'라이트 모드로 전환':'다크 모드로 전환')}
 applyTheme(theme);$('theme').addEventListener('click',()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 const nav=[...document.querySelectorAll('.nav-link')];nav.forEach(l=>l.addEventListener('click',()=>nav.forEach(x=>x.classList.toggle('active',x===l))));

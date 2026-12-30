@@ -25,6 +25,7 @@ const jobs={
   curve:async()=>{hist.curve=await fred('T10Y2Y',-5,10)},
   tp:async()=>{const p=await fred('THREEFYTP10',-5,10,five);ref('tp',p);hist.tp=year(p).map(([d,v])=>[d,r(v)])},
   us10y:async()=>{hist.us10y=await fred('DGS10',0,20)},
+  us2y:async()=>{hist.us2y=await fred('DGS2',0,20)},
   hy:async()=>{const p=hist.hy=await fred('BAMLH0A0HYM2',0,50);put('hy',p,prev(p,v=>v.toFixed(2)+'%p'))},
   vix:async()=>{const p=hist.vix=await fred('VIXCLS',0,200);put('vix',p,prev(p,v=>v.toFixed(2)))},
   // WALCL, WDTGAL은 백만 달러, RRPONTSYD는 십억 달러. 세 값이 모두 있는 수요일만 쓴다. 결과는 조 달러.
@@ -54,5 +55,5 @@ await run('eps',async()=>{const s=await fred('SP500',500,50000);hist.eps=derive(
   const [d,v]=hist.per.at(-1);if(hist.eps.at(-1)?.[0]===d)put('eps',hist.eps,`S&P 500 ${at(s,d).toLocaleString('en-US',{minimumFractionDigits:2})} ÷ 선행 PER ${v.toFixed(2)}; 역산값`)});
 const pick=(o,ks)=>Object.fromEntries(ks.filter(k=>o[k]).map(k=>[k,o[k]]));
 writeFileSync(file('extra.json'),JSON.stringify({...pick(extra,['hy','liq','vix','real2','gscpi','eps']),refs:pick(refs,['real','tp','real2'])},null,1)+'\n');
-const H=pick(hist,['per','spread','nasdaq','eps','real2','real','curve','tp','us10y','hy','liq','cnn','mm','vix','gscpi']);
+const H=pick(hist,['per','spread','nasdaq','eps','real2','real','curve','tp','us10y','us2y','hy','liq','cnn','mm','vix','gscpi']);
 writeFileSync(file('history.json'),'{\n'+Object.entries(H).map(([k,v])=>`"${k}":${JSON.stringify(v)}`).join(',\n')+'\n}\n');
